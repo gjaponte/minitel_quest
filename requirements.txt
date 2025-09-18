@@ -1,0 +1,14 @@
+# Core dependencies
+pytest==7.4.2           # Testing framework
+pytest-cov==4.1.0       # Test coverage
+black==23.9.1           # Code formatting
+pylint==3.0.0           # Code linting
+python-dotenv==1.0.0    # Environment variable management
+
+# TUI dependencies
+urwid==2.1.2            # Terminal UI framework
+blessed==1.20.0         # Terminal formatting
+
+# Utility dependencies
+structlog==23.1.0       # Structured logging
+python-json-logger==2.0.7  # JSON logging formatter
