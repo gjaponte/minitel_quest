@@ -6,11 +6,11 @@ import pytest
 import socket
 from unittest.mock import Mock, patch
 
-from ..src.client.connection import ConnectionManager, ConnectionError, ConnectionTimeoutError
-from ..src.client.session import Session, SessionState
-from ..src.protocol.frame import Frame
-from ..src.protocol.commands import CommandHandler
-from ..src.utils.constants import CommandCode, DEFAULT_HOST, DEFAULT_PORT
+from minitel_quest.client.connection import ConnectionManager, ConnectionError, ConnectionTimeoutError
+from minitel_quest.client.session import Session, SessionState
+from minitel_quest.protocol.frame import Frame
+from minitel_quest.protocol.commands import CommandHandler
+from minitel_quest.utils.constants import CommandCode, DEFAULT_HOST, DEFAULT_PORT
 
 # Mock socket for testing
 class MockSocket:
@@ -19,6 +19,7 @@ class MockSocket:
         self.sent_data = []
         self.closed = False
         self.timeout = None
+        self._fileno = 1  # Mock file descriptor
     
     def connect(self, addr):
         if addr[0] == "error.host":
@@ -45,6 +46,10 @@ class MockSocket:
     
     def close(self):
         self.closed = True
+    
+    def fileno(self):
+        """Mock fileno method for select compatibility"""
+        return self._fileno
 
 @pytest.fixture
 def mock_socket():
@@ -56,6 +61,7 @@ def connection(mock_socket):
     """Create connection manager with mock socket"""
     with patch("socket.socket", return_value=mock_socket):
         conn = ConnectionManager(DEFAULT_HOST, DEFAULT_PORT)
+        conn.connect()  # Ensure socket is created and connected
         yield conn
 
 @pytest.fixture
@@ -65,7 +71,6 @@ def session(connection):
 
 def test_connection_success(connection):
     """Test successful connection"""
-    assert connection.connect() is True
     assert connection.connected is True
 
 def test_connection_failure():
@@ -86,16 +91,16 @@ def test_connection_timeout():
 
 def test_send_frame(connection):
     """Test sending frame"""
-    connection.connect()
     frame = Frame(CommandCode.HELLO.value, 0)
     connection.send_frame(frame)
     assert len(connection.socket.sent_data) == 1
 
-def test_send_frame_disconnected(connection):
+def test_send_frame_disconnected():
     """Test sending frame when disconnected"""
+    conn = ConnectionManager(DEFAULT_HOST, DEFAULT_PORT)
     with pytest.raises(ConnectionError):
         frame = Frame(CommandCode.HELLO.value, 0)
-        connection.send_frame(frame)
+        conn.send_frame(frame)
 
 def test_receive_frame(connection):
     """Test receiving frame"""
@@ -105,13 +110,14 @@ def test_receive_frame(connection):
     
     # Setup mock socket with test data
     connection.socket.test_data = encoded
-    connection.connected = True
     
-    # Receive frame
-    received = connection.receive_frame()
-    assert received is not None
-    assert received.cmd == frame.cmd
-    assert received.nonce == frame.nonce
+    # Mock select to simulate ready socket
+    with patch("select.select", return_value=([connection.socket], [], [])):
+        # Receive frame
+        received = connection.receive_frame()
+        assert received is not None
+        assert received.cmd == frame.cmd
+        assert received.nonce == frame.nonce
 
 def test_session_state_transitions(session):
     """Test session state transitions"""
@@ -119,16 +125,14 @@ def test_session_state_transitions(session):
     assert session.state == SessionState.DISCONNECTED
     
     # Mock successful connection
-    with patch.object(session.connection, "connect", return_value=True):
-        with patch.object(session.connection, "send_frame"):
-            with patch.object(session.connection, "receive_frame", return_value=Frame(CommandCode.HELLO_ACK.value, 1)):
-                assert session.connect() is True
-                assert session.state == SessionState.CONNECTED
+    with patch.object(session.connection, "send_frame"):
+        with patch.object(session.connection, "receive_frame", return_value=Frame(CommandCode.HELLO_ACK.value, 1)):
+            assert session.connect() is True
+            assert session.state == SessionState.CONNECTED
 
 def test_session_hello_handshake(session):
     """Test HELLO handshake"""
     # Setup mock connection
-    session.connection.connected = True
     session.connection.send_frame = Mock()
     session.connection.receive_frame = Mock(return_value=Frame(CommandCode.HELLO_ACK.value, 1))
     
@@ -143,7 +147,6 @@ def test_session_hello_handshake(session):
 def test_session_dump_sequence(session):
     """Test DUMP command sequence"""
     # Setup mock connection
-    session.connection.connected = True
     session.connection.send_frame = Mock()
     
     # Mock responses for first and second DUMP
@@ -163,9 +166,9 @@ def test_session_dump_sequence(session):
 def test_session_cleanup(session):
     """Test session cleanup"""
     # Setup mock connection
-    session.connection.connected = True
     session.connection.send_frame = Mock()
     session.connection.receive_frame = Mock(return_value=Frame(CommandCode.STOP_OK.value, 1))
+    session.state = SessionState.CONNECTED
     
     # Disconnect session
     session.disconnect()

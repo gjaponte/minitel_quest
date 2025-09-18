@@ -3,9 +3,9 @@ Tests for the MiniTel-Lite protocol implementation
 """
 
 import pytest
-from ..src.protocol.frame import Frame, FrameError, InvalidFrameError
-from ..src.protocol.commands import CommandHandler, CommandError
-from ..src.utils.constants import CommandCode
+from minitel_quest.protocol.frame import Frame, FrameError, InvalidFrameError
+from minitel_quest.protocol.commands import CommandHandler, CommandError
+from minitel_quest.utils.constants import CommandCode
 
 def test_frame_creation():
     """Test frame creation with valid parameters"""

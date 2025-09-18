@@ -6,30 +6,35 @@ import os
 import pytest
 import socket
 import threading
+import time
 from unittest.mock import Mock, patch
 from typing import Tuple, Optional
 
-from ..src.client.connection import ConnectionManager
-from ..src.client.session import Session, SessionState
-from ..src.protocol.frame import Frame
-from ..src.protocol.commands import CommandHandler
-from ..src.recording.recorder import SessionRecorder
-from ..src.utils.constants import CommandCode, DEFAULT_PORT
+from minitel_quest.client.connection import ConnectionManager
+from minitel_quest.client.session import Session, SessionState
+from minitel_quest.protocol.frame import Frame
+from minitel_quest.protocol.commands import CommandHandler
+from minitel_quest.recording.recorder import SessionRecorder
+from minitel_quest.utils.constants import CommandCode, RecordingField, DEFAULT_PORT
+
+# Test port to avoid conflicts
+TEST_PORT = 7322
 
 # Mock Server Implementation
 class MockServer:
     """Mock MiniTel-Lite server for testing"""
     
-    def __init__(self, port: int = DEFAULT_PORT):
+    def __init__(self, port: int = TEST_PORT):
         self.port = port
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.socket.bind(("localhost", port))
-        self.socket.listen(1)
+        self.socket.listen(5)  # Increased backlog for concurrent connections
         self.running = False
         self.handler = CommandHandler()
         self.override_code = "TEST_OVERRIDE_CODE"
         self.dump_count = 0
+        self.clients = []
     
     def start(self):
         """Start mock server"""
@@ -37,10 +42,26 @@ class MockServer:
         self.thread = threading.Thread(target=self._run)
         self.thread.daemon = True
         self.thread.start()
+        # Give server time to start
+        time.sleep(0.1)
     
     def stop(self):
         """Stop mock server"""
         self.running = False
+        # Close all client connections
+        for client in self.clients:
+            try:
+                client.close()
+            except:
+                pass
+        self.clients.clear()
+        
+        try:
+            # Connect to self to break accept loop
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.connect(("localhost", self.port))
+        except:
+            pass
         self.socket.close()
     
     def _run(self):
@@ -48,9 +69,15 @@ class MockServer:
         while self.running:
             try:
                 client, addr = self.socket.accept()
-                self._handle_client(client)
+                self.clients.append(client)
+                threading.Thread(
+                    target=self._handle_client,
+                    args=(client,),
+                    daemon=True
+                ).start()
             except socket.error:
-                break
+                if not self.running:
+                    break
     
     def _handle_client(self, client: socket.socket):
         """Handle client connection"""
@@ -72,6 +99,8 @@ class MockServer:
         except Exception:
             pass
         finally:
+            if client in self.clients:
+                self.clients.remove(client)
             client.close()
     
     def _handle_frame(self, frame: Frame) -> Optional[Frame]:
@@ -105,7 +134,7 @@ def mock_server():
 @pytest.fixture
 def connection():
     """Create connection to mock server"""
-    return ConnectionManager("localhost", DEFAULT_PORT)
+    return ConnectionManager("localhost", TEST_PORT)
 
 @pytest.fixture
 def session(connection):
@@ -241,17 +270,21 @@ def test_error_handling(mock_server, session):
 def test_concurrent_connections(mock_server):
     """Test multiple concurrent connections"""
     # Create multiple connections
-    connections = [
-        ConnectionManager("localhost", DEFAULT_PORT)
-        for _ in range(3)
-    ]
-    
-    # Connect all
-    for conn in connections:
-        assert conn.connect() is True
-        assert conn.connected is True
-    
-    # Disconnect all
-    for conn in connections:
-        conn.disconnect()
-        assert conn.connected is False
+    connections = []
+    try:
+        # Create and connect each connection
+        for _ in range(3):
+            conn = ConnectionManager("localhost", TEST_PORT)
+            assert conn.connect() is True
+            assert conn.connected is True
+            connections.append(conn)
+            # Add small delay between connections
+            time.sleep(0.1)
+    finally:
+        # Disconnect all
+        for conn in connections:
+            try:
+                conn.disconnect()
+            except:
+                pass
+            assert conn.connected is False

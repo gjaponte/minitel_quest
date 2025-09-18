@@ -5,19 +5,30 @@ Tests for the MiniTel-Lite session recording functionality
 import os
 import json
 import pytest
-from datetime import datetime
-from unittest.mock import patch, mock_open
+from datetime import datetime, UTC
+from unittest.mock import patch, mock_open, Mock, PropertyMock
 
-from ..src.recording.recorder import SessionRecorder, RecordingError
-from ..src.protocol.frame import Frame
-from ..src.utils.constants import CommandCode, RecordingField, RECORDING_DIR
+from minitel_quest.recording.recorder import SessionRecorder, RecordingError
+from minitel_quest.protocol.frame import Frame
+from minitel_quest.utils.constants import CommandCode, RecordingField, RECORDING_DIR
+
+# Test timestamp
+TEST_TIMESTAMP = "2025-09-17T22:00:00"
 
 @pytest.fixture
-def recorder():
+def mock_datetime():
+    """Create mock datetime with fixed time"""
+    mock_dt = datetime(2025, 9, 17, 22, 0, 0, tzinfo=UTC)
+    with patch("minitel_quest.recording.recorder.datetime") as mock_datetime:
+        mock_datetime.now.return_value = mock_dt
+        mock_datetime.UTC = UTC
+        mock_datetime.utcnow = Mock(return_value=mock_dt)
+        yield mock_dt
+
+@pytest.fixture
+def recorder(mock_datetime):
     """Create session recorder with fixed session ID"""
-    with patch("datetime.now") as mock_now:
-        mock_now.return_value = datetime(2025, 9, 17, 22, 0, 0)
-        return SessionRecorder("test_session")
+    return SessionRecorder("test_session")
 
 @pytest.fixture
 def sample_frames():
@@ -33,12 +44,10 @@ def test_recorder_initialization():
     assert recorder.session_id == "test_session"
     assert recorder.interactions == []
 
-def test_recorder_auto_session_id():
+def test_recorder_auto_session_id(mock_datetime):
     """Test automatic session ID generation"""
-    with patch("datetime.now") as mock_now:
-        mock_now.return_value = datetime(2025, 9, 17, 22, 0, 0)
-        recorder = SessionRecorder()
-        assert recorder.session_id == "20250917_220000"
+    recorder = SessionRecorder()
+    assert recorder.session_id == "20250917_220000"
 
 def test_record_interaction(recorder, sample_frames):
     """Test recording an interaction"""
@@ -72,7 +81,7 @@ def test_record_interaction_no_response(recorder, sample_frames):
     # Verify no response data
     assert RecordingField.RESPONSE.value not in interaction
 
-def test_save_recording(recorder, sample_frames, tmp_path):
+def test_save_recording(recorder, sample_frames, tmp_path, mock_datetime):
     """Test saving recording to file"""
     # Record some interactions
     recorder.record_interaction(
@@ -83,6 +92,13 @@ def test_save_recording(recorder, sample_frames, tmp_path):
     # Mock recording directory
     test_recording_dir = tmp_path / "recordings"
     test_recording_dir.mkdir()
+    
+    # Expected data
+    expected_data = {
+        "session_id": "test_session",
+        "timestamp": TEST_TIMESTAMP,
+        "interactions": recorder.interactions
+    }
     
     with patch("os.path.exists", return_value=True):
         with patch("builtins.open", mock_open()) as mock_file:
@@ -97,17 +113,18 @@ def test_save_recording(recorder, sample_frames, tmp_path):
     write_call = mock_file().write.call_args[0][0]
     data = json.loads(write_call)
     
-    assert data["session_id"] == "test_session"
-    assert len(data["interactions"]) == 1
+    assert data["session_id"] == expected_data["session_id"]
+    assert data["timestamp"] == expected_data["timestamp"]
+    assert len(data["interactions"]) == len(expected_data["interactions"])
 
 def test_load_recording(tmp_path):
     """Test loading recording from file"""
     # Create test recording file
     test_data = {
         "session_id": "test_session",
-        "timestamp": "2025-09-17T22:00:00",
+        "timestamp": TEST_TIMESTAMP,
         "interactions": [{
-            RecordingField.TIMESTAMP.value: "2025-09-17T22:00:00",
+            RecordingField.TIMESTAMP.value: TEST_TIMESTAMP,
             RecordingField.REQUEST.value: {
                 RecordingField.COMMAND.value: hex(CommandCode.HELLO.value),
                 RecordingField.NONCE.value: 0,
